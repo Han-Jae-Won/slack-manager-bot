@@ -7,14 +7,14 @@ export const ASSISTANTS = [
     label: "피클",
     channelEnv: "CHANNEL_PICKLE_ID",
     names: ["피클", "pickle"],
-    keywords: ["예약", "전화", "주문", "카톡", "카카오", "민원", "배달", "기차", "코레일", "구매"],
+    keywords: ["메일", "이메일", "예약", "전화", "주문", "카톡", "카카오", "민원", "배달", "기차", "코레일", "구매"],
   },
   {
     id: "duet",
     label: "Claude Duet",
     channelEnv: "CHANNEL_DUET_ID",
     names: ["duet", "듀엣", "claude", "클로드"],
-    keywords: ["메일", "이메일", "일정", "캘린더", "문서", "정리", "요약", "보고서", "할 일", "회의"],
+    keywords: ["일정", "캘린더", "문서", "정리", "요약", "보고서", "할 일", "회의"],
   },
   {
     id: "muse",
