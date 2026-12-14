@@ -140,17 +140,21 @@ export async function POST(request) {
   }
   const raw = await request.text();
   if (!verifySignature(request.headers, raw)) {
+    console.warn("[events] 서명 불일치: SLACK_SIGNING_SECRET 값을 확인하세요");
     return new Response("invalid signature", { status: 401 });
   }
   const body = JSON.parse(raw);
 
   if (body.type === "url_verification") {
+    console.log("[events] Request URL 확인 요청 통과");
     return new Response(body.challenge, { headers: { "Content-Type": "text/plain" } });
   }
   // 슬랙 재전송은 무시해서 같은 명령이 두 번 전달되지 않게 한다.
   if (request.headers.get("x-slack-retry-num")) return new Response("ok");
 
   const ev = body.event;
+  console.log("[events]", body.type, ev?.type, ev?.subtype || "", "channel=" + (ev?.channel || ""),
+    ev?.thread_ts ? "thread" : "top");
   if (body.type !== "event_callback" || ev?.type !== "message") return new Response("ok");
   // 수정/삭제 같은 시스템 메시지와 이 관리자 봇이 쓴 글은 건너뛴다.
   // (다른 비서 앱이 봇으로 단 답글은 받아야 하므로 bot_message는 통과)
