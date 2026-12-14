@@ -6,12 +6,17 @@ import { ASSISTANTS, DEFAULT_ASSISTANT } from "../../routes.js";
 
 const SLACK_API = "https://slack.com/api";
 const TOKEN = process.env.SLACK_BOT_TOKEN;
+// 있으면 비서 채널로 보내는 요청을 사용자 본인 이름으로 올린다 (xoxp- 토큰).
+const USER_TOKEN = process.env.SLACK_USER_TOKEN?.trim();
 const SIGNING_SECRET = process.env.SLACK_SIGNING_SECRET;
 const COMMAND_CHANNEL = process.env.COMMAND_CHANNEL_ID?.trim(); // #비서-명령 채널 ID
 const META_TYPE = "assistant_task";
+// 요청글 끝에 원래 명령 위치를 적어 둔다. 사용자 토큰으로 올리면 메타데이터가 빠질 수 있어서 쓰는 예비 수단.
+const REF_PREFIX = "요청번호 ";
+const REF_RE = /요청번호 ([A-Z0-9]+)-(\d+\.\d+)/;
 
 // 쓰기 메서드는 JSON, 읽기 메서드(conversations.*)는 form 형식으로 보낸다.
-async function slack(method, body) {
+async function slack(method, body, token = TOKEN) {
   const json = !method.startsWith("conversations.");
   const res = await fetch(`${SLACK_API}/${method}`, {
     method: "POST",
@@ -19,7 +24,7 @@ async function slack(method, body) {
       "Content-Type": json
         ? "application/json; charset=utf-8"
         : "application/x-www-form-urlencoded",
-      Authorization: `Bearer ${TOKEN}`,
+      Authorization: `Bearer ${token}`,
     },
     body: json ? JSON.stringify(body) : new URLSearchParams(body).toString(),
   });
@@ -93,12 +98,12 @@ async function handleCommand(ev) {
   }
   const posted = await slack("chat.postMessage", {
     channel: target,
-    text: `📨 새 요청\n${r.text}\n\n_결과는 이 글의 스레드 답글로 달아주세요._`,
+    text: `📨 새 요청\n${r.text}\n\n_결과는 이 글의 스레드 답글로 달아주세요._\n${REF_PREFIX}${ev.channel}-${ev.ts}`,
     metadata: {
       event_type: META_TYPE,
       event_payload: { origin_channel: ev.channel, origin_ts: ev.ts },
     },
-  });
+  }, USER_TOKEN || TOKEN);
   console.log("[events] 전달:", r.assistant.id, r.by, posted.ok ? "성공" : posted.error);
   await slack("chat.postMessage", {
     channel: ev.channel,
@@ -119,7 +124,9 @@ async function handleAssistantReply(ev, assistant) {
     include_all_metadata: true,
   });
   const msg = parent.messages?.[0];
-  const p = msg?.metadata?.event_type === META_TYPE ? msg.metadata.event_payload : null;
+  let p = msg?.metadata?.event_type === META_TYPE ? msg.metadata.event_payload : null;
+  const m = !p && msg?.text?.match(REF_RE);
+  if (m) p = { origin_channel: m[1], origin_ts: m[2] };
   if (!p) return;
   await slack("chat.postMessage", {
     channel: p.origin_channel,
@@ -130,7 +137,7 @@ async function handleAssistantReply(ev, assistant) {
 
 // 브라우저로 주소를 열면 환경변수가 다 들어갔는지 보여준다 (값은 숨김).
 export function GET() {
-  const keys = ["SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET", "COMMAND_CHANNEL_ID",
+  const keys = ["SLACK_BOT_TOKEN", "SLACK_USER_TOKEN", "SLACK_SIGNING_SECRET", "COMMAND_CHANNEL_ID",
     ...ASSISTANTS.map((a) => a.channelEnv)];
   // 채널 ID는 비밀값이 아니라서 그대로 보여주고, 토큰류는 설정 여부만 보여준다.
   return Response.json(Object.fromEntries(keys.map((k) => {
