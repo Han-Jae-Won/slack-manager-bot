@@ -1,0 +1,175 @@
+// 슬랙 AI 비서 관리자 봇
+// #비서-명령에 올라온 명령을 역할에 맞는 비서 채널로 옮기고,
+// 비서가 그 채널 스레드에 단 결과를 원래 명령 스레드로 다시 가져온다.
+import crypto from "node:crypto";
+import { ASSISTANTS, DEFAULT_ASSISTANT } from "../../routes.js";
+
+const SLACK_API = "https://slack.com/api";
+const TOKEN = process.env.SLACK_BOT_TOKEN;
+const SIGNING_SECRET = process.env.SLACK_SIGNING_SECRET;
+const COMMAND_CHANNEL = process.env.COMMAND_CHANNEL_ID; // #비서-명령 채널 ID
+const META_TYPE = "assistant_task";
+
+// 쓰기 메서드는 JSON, 읽기 메서드(conversations.*)는 form 형식으로 보낸다.
+async function slack(method, body) {
+  const json = !method.startsWith("conversations.");
+  const res = await fetch(`${SLACK_API}/${method}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": json
+        ? "application/json; charset=utf-8"
+        : "application/x-www-form-urlencoded",
+      Authorization: `Bearer ${TOKEN}`,
+    },
+    body: json ? JSON.stringify(body) : new URLSearchParams(body).toString(),
+  });
+  const data = await res.json();
+  if (!data.ok) console.error(`[slack] ${method} 실패:`, data.error);
+  return data;
+}
+
+let self = null;
+async function whoami() {
+  if (!self) {
+    const r = await slack("auth.test", {});
+    if (r.ok) self = { user_id: r.user_id, bot_id: r.bot_id };
+  }
+  return self || {};
+}
+
+function verifySignature(headers, rawBody) {
+  const ts = headers.get("x-slack-request-timestamp");
+  const sig = headers.get("x-slack-signature");
+  if (!ts || !sig) return false;
+  if (Math.abs(Date.now() / 1000 - Number(ts)) > 60 * 5) return false;
+  const mine =
+    "v0=" +
+    crypto
+      .createHmac("sha256", SIGNING_SECRET)
+      .update(`v0:${ts}:${rawBody}`)
+      .digest("hex");
+  const a = Buffer.from(mine);
+  const b = Buffer.from(sig);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// 명령 앞에 "@피클", "피클:" 처럼 이름을 붙이면 그 비서로 바로 보낸다.
+// 아니면 역할 키워드 점수가 가장 높은 비서로 보낸다.
+export function route(text) {
+  const t = text.trim();
+  for (const a of ASSISTANTS) {
+    for (const name of a.names) {
+      const re = new RegExp(`^@?${name}\\s*[:：,]?\\s+`, "i");
+      if (re.test(t)) return { assistant: a, text: t.replace(re, ""), by: "직접 지정" };
+    }
+  }
+  let best = null;
+  let bestScore = 0;
+  for (const a of ASSISTANTS) {
+    const score = a.keywords.reduce((s, k) => s + (t.includes(k) ? 1 : 0), 0);
+    if (score > bestScore) {
+      best = a;
+      bestScore = score;
+    }
+  }
+  if (best) return { assistant: best, text: t, by: "역할 키워드" };
+  return {
+    assistant: ASSISTANTS.find((a) => a.id === DEFAULT_ASSISTANT),
+    text: t,
+    by: "기본 담당",
+  };
+}
+
+async function handleCommand(ev) {
+  const r = route(ev.text || "");
+  const target = process.env[r.assistant.channelEnv];
+  if (!target) {
+    await slack("chat.postMessage", {
+      channel: ev.channel,
+      thread_ts: ev.ts,
+      text: `⚠️ ${r.assistant.label} 채널 ID(${r.assistant.channelEnv})가 설정되지 않았어요.`,
+    });
+    return;
+  }
+  const posted = await slack("chat.postMessage", {
+    channel: target,
+    text: `📨 새 요청\n${r.text}\n\n_결과는 이 글의 스레드 답글로 달아주세요._`,
+    metadata: {
+      event_type: META_TYPE,
+      event_payload: { origin_channel: ev.channel, origin_ts: ev.ts },
+    },
+  });
+  await slack("chat.postMessage", {
+    channel: ev.channel,
+    thread_ts: ev.ts,
+    text: posted.ok
+      ? `➡️ ${r.assistant.label}에게 전달했어요 (${r.by}). 결과가 오면 여기에 답글로 알려드릴게요.`
+      : `⚠️ ${r.assistant.label} 채널에 전달하지 못했어요: ${posted.error}`,
+  });
+}
+
+// 비서 채널에서 봇이 올린 요청글에 달린 답글을 원래 명령 스레드로 복사한다.
+async function handleAssistantReply(ev, assistant) {
+  const parent = await slack("conversations.history", {
+    channel: ev.channel,
+    latest: ev.thread_ts,
+    inclusive: true,
+    limit: 1,
+    include_all_metadata: true,
+  });
+  const msg = parent.messages?.[0];
+  const p = msg?.metadata?.event_type === META_TYPE ? msg.metadata.event_payload : null;
+  if (!p) return;
+  await slack("chat.postMessage", {
+    channel: p.origin_channel,
+    thread_ts: p.origin_ts,
+    text: `✅ *${assistant.label}* 답변\n${ev.text || "(첨부 또는 서식 메시지, 원본을 확인해주세요)"}`,
+  });
+}
+
+// 브라우저로 주소를 열면 환경변수가 다 들어갔는지 보여준다 (값은 숨김).
+export function GET() {
+  const keys = ["SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET", "COMMAND_CHANNEL_ID",
+    ...ASSISTANTS.map((a) => a.channelEnv)];
+  return Response.json(Object.fromEntries(keys.map((k) => [k, process.env[k] ? "설정됨" : "없음"])));
+}
+
+export async function POST(request) {
+  if (!SIGNING_SECRET || !TOKEN) {
+    return new Response("SLACK_SIGNING_SECRET / SLACK_BOT_TOKEN 환경변수가 없어요", { status: 500 });
+  }
+  const raw = await request.text();
+  if (!verifySignature(request.headers, raw)) {
+    return new Response("invalid signature", { status: 401 });
+  }
+  const body = JSON.parse(raw);
+
+  if (body.type === "url_verification") {
+    return new Response(body.challenge, { headers: { "Content-Type": "text/plain" } });
+  }
+  // 슬랙 재전송은 무시해서 같은 명령이 두 번 전달되지 않게 한다.
+  if (request.headers.get("x-slack-retry-num")) return new Response("ok");
+
+  const ev = body.event;
+  if (body.type !== "event_callback" || ev?.type !== "message") return new Response("ok");
+  // 수정/삭제 같은 시스템 메시지와 이 관리자 봇이 쓴 글은 건너뛴다.
+  // (다른 비서 앱이 봇으로 단 답글은 받아야 하므로 bot_message는 통과)
+  const allowed = [undefined, "thread_broadcast", "bot_message"];
+  if (!allowed.includes(ev.subtype)) return new Response("ok");
+  const me = await whoami();
+  if ((me.bot_id && ev.bot_id === me.bot_id) || (me.user_id && ev.user === me.user_id)) {
+    return new Response("ok");
+  }
+
+  try {
+    if (ev.channel === COMMAND_CHANNEL && !ev.thread_ts) {
+      await handleCommand(ev);
+    } else if (ev.thread_ts && ev.thread_ts !== ev.ts) {
+      const assistant = ASSISTANTS.find((a) => process.env[a.channelEnv] === ev.channel);
+      if (assistant) await handleAssistantReply(ev, assistant);
+    }
+  } catch (e) {
+    console.error(e);
+  }
+  return new Response("ok");
+}
