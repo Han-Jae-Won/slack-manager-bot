@@ -21,7 +21,7 @@ export const ASSISTANTS = [
     label: "Muse",
     channelEnv: "CHANNEL_MUSE_ID",
     names: ["muse", "뮤즈"],
-    keywords: ["인스타", "페이스북", "스레드", "SNS", "게시물", "여행", "쇼핑", "아이디어"],
+    keywords: ["인스타", "페이스북", "스레드", "쓰레드", "SNS", "게시물", "여행", "쇼핑", "아이디어"],
   },
 ];
 
