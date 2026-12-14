@@ -7,7 +7,7 @@ import { ASSISTANTS, DEFAULT_ASSISTANT } from "../../routes.js";
 const SLACK_API = "https://slack.com/api";
 const TOKEN = process.env.SLACK_BOT_TOKEN;
 const SIGNING_SECRET = process.env.SLACK_SIGNING_SECRET;
-const COMMAND_CHANNEL = process.env.COMMAND_CHANNEL_ID; // #비서-명령 채널 ID
+const COMMAND_CHANNEL = process.env.COMMAND_CHANNEL_ID?.trim(); // #비서-명령 채널 ID
 const META_TYPE = "assistant_task";
 
 // 쓰기 메서드는 JSON, 읽기 메서드(conversations.*)는 form 형식으로 보낸다.
@@ -82,7 +82,7 @@ export function route(text) {
 
 async function handleCommand(ev) {
   const r = route(ev.text || "");
-  const target = process.env[r.assistant.channelEnv];
+  const target = process.env[r.assistant.channelEnv]?.trim();
   if (!target) {
     await slack("chat.postMessage", {
       channel: ev.channel,
@@ -99,6 +99,7 @@ async function handleCommand(ev) {
       event_payload: { origin_channel: ev.channel, origin_ts: ev.ts },
     },
   });
+  console.log("[events] 전달:", r.assistant.id, r.by, posted.ok ? "성공" : posted.error);
   await slack("chat.postMessage", {
     channel: ev.channel,
     thread_ts: ev.ts,
@@ -131,7 +132,12 @@ async function handleAssistantReply(ev, assistant) {
 export function GET() {
   const keys = ["SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET", "COMMAND_CHANNEL_ID",
     ...ASSISTANTS.map((a) => a.channelEnv)];
-  return Response.json(Object.fromEntries(keys.map((k) => [k, process.env[k] ? "설정됨" : "없음"])));
+  // 채널 ID는 비밀값이 아니라서 그대로 보여주고, 토큰류는 설정 여부만 보여준다.
+  return Response.json(Object.fromEntries(keys.map((k) => {
+    const v = process.env[k];
+    if (!v) return [k, "없음"];
+    return [k, k.startsWith("SLACK_") ? "설정됨" : JSON.stringify(v)];
+  })));
 }
 
 export async function POST(request) {
@@ -169,8 +175,10 @@ export async function POST(request) {
     if (ev.channel === COMMAND_CHANNEL && !ev.thread_ts) {
       await handleCommand(ev);
     } else if (ev.thread_ts && ev.thread_ts !== ev.ts) {
-      const assistant = ASSISTANTS.find((a) => process.env[a.channelEnv] === ev.channel);
+      const assistant = ASSISTANTS.find((a) => process.env[a.channelEnv]?.trim() === ev.channel);
       if (assistant) await handleAssistantReply(ev, assistant);
+    } else {
+      console.log("[events] 처리 대상 아님: 명령 채널 ID =", JSON.stringify(COMMAND_CHANNEL));
     }
   } catch (e) {
     console.error(e);
