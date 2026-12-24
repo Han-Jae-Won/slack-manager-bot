@@ -60,39 +60,50 @@ function verifySignature(headers, rawBody) {
 
 // 명령 앞에 "@피클", "피클:" 처럼 이름을 붙이면 그 비서로 바로 보낸다.
 // 아니면 역할 키워드 점수가 가장 높은 비서로 보낸다.
+// 쉬는 비서(paused)의 명령과 키워드는 기본 담당이 대신 받는다.
 export function route(text) {
   const t = text.trim();
+  const fallback = ASSISTANTS.find((a) => a.id === DEFAULT_ASSISTANT);
   for (const a of ASSISTANTS) {
     for (const name of a.names) {
       const re = new RegExp(`^@?${name}\\s*[:：,]?\\s+`, "i");
-      if (re.test(t)) return { assistant: a, text: t.replace(re, ""), by: "직접 지정" };
+      if (!re.test(t)) continue;
+      const rest = t.replace(re, "");
+      return a.paused
+        ? { assistant: fallback, text: rest, by: `${a.label}는 쉬는 중이라 대신` }
+        : { assistant: a, text: rest, by: "직접 지정" };
     }
+  }
+  const hits = (words = []) => words.filter((k) => t.includes(k)).length;
+  const scores = new Map();
+  for (const a of ASSISTANTS) {
+    const owner = a.paused ? fallback : a;
+    const score = hits(a.keywords) + hits(a.strongKeywords) * 2;
+    scores.set(owner, (scores.get(owner) || 0) + score);
   }
   let best = null;
   let bestScore = 0;
-  for (const a of ASSISTANTS) {
-    const score = a.keywords.reduce((s, k) => s + (t.includes(k) ? 1 : 0), 0);
+  for (const [a, score] of scores) {
     if (score > bestScore) {
       best = a;
       bestScore = score;
     }
   }
   if (best) return { assistant: best, text: t, by: "역할 키워드" };
-  return {
-    assistant: ASSISTANTS.find((a) => a.id === DEFAULT_ASSISTANT),
-    text: t,
-    by: "기본 담당",
-  };
+  return { assistant: fallback, text: t, by: "기본 담당" };
 }
 
 async function handleCommand(ev) {
   const r = route(ev.text || "");
   const target = process.env[r.assistant.channelEnv]?.trim();
+  const appHint = r.assistant.appOnly
+    ? `\n📱 ${r.assistant.label}은 슬랙 글을 보고 스스로 일하지 못해요. ${r.assistant.label} 앱에서 직접 시켜주세요.`
+    : "";
   if (!target) {
     await slack("chat.postMessage", {
       channel: ev.channel,
       thread_ts: ev.ts,
-      text: `⚠️ ${r.assistant.label} 채널 ID(${r.assistant.channelEnv})가 설정되지 않았어요.`,
+      text: `⚠️ ${r.assistant.label} 채널 ID(${r.assistant.channelEnv})가 설정되지 않았어요.${appHint}`,
     });
     return;
   }
@@ -108,9 +119,11 @@ async function handleCommand(ev) {
   await slack("chat.postMessage", {
     channel: ev.channel,
     thread_ts: ev.ts,
-    text: posted.ok
-      ? `➡️ ${r.assistant.label}에게 전달했어요 (${r.by}). 결과가 오면 여기에 답글로 알려드릴게요.`
-      : `⚠️ ${r.assistant.label} 채널에 전달하지 못했어요: ${posted.error}`,
+    text: !posted.ok
+      ? `⚠️ ${r.assistant.label} 채널에 전달하지 못했어요: ${posted.error}${appHint}`
+      : appHint
+      ? `📝 ${r.assistant.label} 담당이라 ${r.assistant.label} 채널에 적어뒀어요 (${r.by}).${appHint}`
+      : `➡️ ${r.assistant.label}에게 전달했어요 (${r.by}). 결과가 오면 여기에 답글로 알려드릴게요.`,
   });
 }
 
