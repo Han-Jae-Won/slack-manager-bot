@@ -60,37 +60,30 @@ function verifySignature(headers, rawBody) {
 
 // 명령 앞에 "@피클", "피클:" 처럼 이름을 붙이면 그 비서로 바로 보낸다.
 // 아니면 역할 키워드 점수가 가장 높은 비서로 보낸다.
-// 쉬는 비서(paused)의 명령과 키워드는 기본 담당이 대신 받는다.
 export function route(text) {
   const t = text.trim();
-  const fallback = ASSISTANTS.find((a) => a.id === DEFAULT_ASSISTANT);
   for (const a of ASSISTANTS) {
     for (const name of a.names) {
       const re = new RegExp(`^@?${name}\\s*[:：,]?\\s+`, "i");
-      if (!re.test(t)) continue;
-      const rest = t.replace(re, "");
-      return a.paused
-        ? { assistant: fallback, text: rest, by: `${a.label}는 쉬는 중이라 대신` }
-        : { assistant: a, text: rest, by: "직접 지정" };
+      if (re.test(t)) return { assistant: a, text: t.replace(re, ""), by: "직접 지정" };
     }
   }
   const hits = (words = []) => words.filter((k) => t.includes(k)).length;
-  const scores = new Map();
-  for (const a of ASSISTANTS) {
-    const owner = a.paused ? fallback : a;
-    const score = hits(a.keywords) + hits(a.strongKeywords) * 2;
-    scores.set(owner, (scores.get(owner) || 0) + score);
-  }
   let best = null;
   let bestScore = 0;
-  for (const [a, score] of scores) {
+  for (const a of ASSISTANTS) {
+    const score = hits(a.keywords) + hits(a.strongKeywords) * 2;
     if (score > bestScore) {
       best = a;
       bestScore = score;
     }
   }
   if (best) return { assistant: best, text: t, by: "역할 키워드" };
-  return { assistant: fallback, text: t, by: "기본 담당" };
+  return {
+    assistant: ASSISTANTS.find((a) => a.id === DEFAULT_ASSISTANT),
+    text: t,
+    by: "기본 담당",
+  };
 }
 
 async function handleCommand(ev) {
