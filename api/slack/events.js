@@ -70,10 +70,11 @@ export function route(text) {
       if (re.test(t)) return { assistant: a, text: t.replace(re, ""), by: "직접 지정" };
     }
   }
+  const hits = (words = []) => words.filter((k) => t.includes(k)).length;
   let best = null;
   let bestScore = 0;
   for (const a of ASSISTANTS) {
-    const score = a.keywords.reduce((s, k) => s + (t.includes(k) ? 1 : 0), 0);
+    const score = hits(a.keywords) + hits(a.strongKeywords) * 2;
     if (score > bestScore) {
       best = a;
       bestScore = score;
@@ -90,11 +91,14 @@ export function route(text) {
 async function handleCommand(ev) {
   const r = route(ev.text || "");
   const target = process.env[r.assistant.channelEnv]?.trim();
+  const appHint = r.assistant.appOnly
+    ? `\n📱 ${r.assistant.label}은 슬랙 글을 보고 스스로 일하지 못해요. ${r.assistant.label} 앱에서 직접 시켜주세요.`
+    : "";
   if (!target) {
     await slack("chat.postMessage", {
       channel: ev.channel,
       thread_ts: ev.ts,
-      text: `⚠️ ${r.assistant.label} 채널 ID(${r.assistant.channelEnv})가 설정되지 않았어요.`,
+      text: `⚠️ ${r.assistant.label} 채널 ID(${r.assistant.channelEnv})가 설정되지 않았어요.${appHint}`,
     });
     return;
   }
@@ -110,9 +114,11 @@ async function handleCommand(ev) {
   await slack("chat.postMessage", {
     channel: ev.channel,
     thread_ts: ev.ts,
-    text: posted.ok
-      ? `➡️ ${r.assistant.label}에게 전달했어요 (${r.by}). 결과가 오면 여기에 답글로 알려드릴게요.`
-      : `⚠️ ${r.assistant.label} 채널에 전달하지 못했어요: ${posted.error}`,
+    text: !posted.ok
+      ? `⚠️ ${r.assistant.label} 채널에 전달하지 못했어요: ${posted.error}${appHint}`
+      : appHint
+      ? `📝 ${r.assistant.label} 담당이라 ${r.assistant.label} 채널에 적어뒀어요 (${r.by}).${appHint}`
+      : `➡️ ${r.assistant.label}에게 전달했어요 (${r.by}). 결과가 오면 여기에 답글로 알려드릴게요.`,
   });
 }
 
