@@ -14,6 +14,8 @@ const META_TYPE = "assistant_task";
 // 요청글 끝에 원래 명령 위치를 적어 둔다. 사용자 토큰으로 올리면 메타데이터가 빠질 수 있어서 쓰는 예비 수단.
 const REF_PREFIX = "요청번호 ";
 const REF_RE = /요청번호 ([A-Z0-9]+)-(\d+\.\d+)/;
+// 예약 작업이 다는 미응답 알림. 슬랙은 ⏳를 :hourglass_flowing_sand:로 바꿔 보낸다.
+const PENDING_RE = /^(?:⏳|:hourglass_flowing_sand:)\s*\*?아직 처리 안 됨/;
 
 // 쓰기 메서드는 JSON, 읽기 메서드(conversations.*)는 form 형식으로 보낸다.
 async function slack(method, body, token = TOKEN) {
@@ -134,10 +136,14 @@ async function handleAssistantReply(ev, assistant) {
   const m = !p && msg?.text?.match(REF_RE);
   if (m) p = { origin_channel: m[1], origin_ts: m[2] };
   if (!p) return;
+  // 미응답 알림은 답변이 아니므로 "✅ 답변" 제목 없이 그대로 옮긴다.
+  const pending = PENDING_RE.test(ev.text || "");
   await slack("chat.postMessage", {
     channel: p.origin_channel,
     thread_ts: p.origin_ts,
-    text: `✅ *${assistant.label}* 답변\n${ev.text || "(첨부 또는 서식 메시지, 원본을 확인해주세요)"}`,
+    text: pending
+      ? ev.text
+      : `✅ *${assistant.label}* 답변\n${ev.text || "(첨부 또는 서식 메시지, 원본을 확인해주세요)"}`,
   });
 }
 
